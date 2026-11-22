@@ -468,7 +468,7 @@ app.post("/api/reports/qcs-coolers/reading", auth, async (req, res) => {
    Two record shapes exist today:
    • "grid"  (POS 10 / 11 / 15, FTR 1) — payload.coolers[{ name, type?, temps: { "8:00 AM": "3" }, remarks }]
              (FTR 1 rows carry type "chiller" | "freezer" — its unit editor sets it)
-   • "pos19" (POS 19)           — payload.entries[{ equipment, unitType, am_time, am_temp, … }]
+   • "pos19" (legacy POS 19, no type uses it since Nov 2026) — payload.entries[{ equipment, unitType, am_time, am_temp, … }]
    A unit is matched by NAME (case-insensitive); an unknown name is added
    as a new row. Same readingId twice = no change. A filled slot answers
    409 SLOT_FILLED unless replace=true. A recheck only adds to the log
@@ -486,8 +486,10 @@ const BRANCH_TEMP = {
     slots: ["8:00 AM", "12:00 PM", "4:00 PM", "8:00 PM"] },
   pos15_temperature: { shape: "grid", branch: "POS 15", reporter: "pos15",
     slots: ["8:00 AM", "11:00 AM", "2:00 PM", "5:00 PM", "8:00 PM", "10:00 PM"] },
-  pos19_temperature_monitoring: { shape: "pos19", branch: "POS 19", reporter: "pos19",
-    slots: ["am", "pm", "ev"] },
+  // Al Warqa Kitchen moved to the butchers' grid (Nov 2026): every 3 h from 8 AM + closing 7 PM.
+  // A day already saved in the old "pos19" entries shape still gets the new grid rows beside it.
+  pos19_temperature_monitoring: { shape: "grid", branch: "POS 19", reporter: "pos19",
+    slots: ["8:00 AM", "11:00 AM", "2:00 PM", "5:00 PM", "7:00 PM"] },
   // the truck opens 1 PM – 10 PM: every 2 h + closing — ftr1/ftr1TempUnits.js GRID_TIMES
   ftr1_temperature: { shape: "grid", branch: "FTR 1", reporter: "ftr1", typedUnits: true,
     slots: ["1:00 PM", "3:00 PM", "5:00 PM", "7:00 PM", "9:00 PM", "10:00 PM"] },

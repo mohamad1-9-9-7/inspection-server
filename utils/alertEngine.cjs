@@ -727,7 +727,8 @@ function sheetReadings(type, payload) {
     });
     const ld = qcsDef(p.loadingDef, "loading");
     temps(p.loadingArea?.temps, (slot, v) => put("loading-area", ld.label, slot, v, ld));
-  } else if (type === "pos19_temperature_monitoring") {
+  } else if (type === "pos19_temperature_monitoring" && !Array.isArray(p.coolers)) {
+    // days saved before Al Warqa Kitchen moved to the grid
     (Array.isArray(p.entries) ? p.entries : []).forEach((e) => {
       const name = String(e?.equipment || "").trim();
       if (!name) return;
