@@ -226,6 +226,8 @@ app.post("/api/training-session/by-token/:token/submit", publicLimiter, async (r
         q_en: qq?.q_en || "",
         options_ar: Array.isArray(qq?.options_ar) ? qq.options_ar : [],
         options_en: Array.isArray(qq?.options_en) ? qq.options_en : [],
+        // Urdu is optional — kept only when the question has it.
+        ...(qq?.q_ur ? { q_ur: String(qq.q_ur), options_ur: Array.isArray(qq?.options_ur) ? qq.options_ur : [] } : {}),
         correct: Number.isFinite(Number(qq?.correct)) ? Number(qq.correct) : 0,
         chosen: answers[i],
       })),
