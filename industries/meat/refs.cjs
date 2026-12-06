@@ -23,6 +23,10 @@ const prefix = {
   pos19_non_conformance:  "NCP",
   // شكاوي الجودة (فروع وموردين) — كل شكوى تحمل مرجعًا مستقلًا (AM-CMP-000123)
   qa_complaint:           "CMP",
+  // استلام الشحنات بالقصيص — رقم داخلي ثابت لكل شحنة (AM-SHP-000123).
+  // كل منتج/تاريخ إنتاج/انتهاء جوّا الشحنة بياخد لوت = الرقم + "-01"، "-02"…
+  // (اللوتات بتنحسب بالواجهة من عينات التقرير، السيرفر بيعطي رقم الشحنة بس).
+  qcs_raw_material:       "SHP",
 };
 
 /* Branch-scoped references: a separate counter per branch, led by the branch

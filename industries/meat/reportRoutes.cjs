@@ -19,7 +19,7 @@ module.exports = function registerMeatReportRoutes(app, ctx) {
   const {
     pool, isObj, auth, pingBypass, readLimiter,
     companyIdOf, companyIdForWrite, fetchOldByTypeDate,
-    KEEP_REF, auditWrite, auditCreate, stampRef,
+    KEEP_REF, auditWrite, auditCreate, stampRef, stampEntry,
   } = ctx;
 
 /** تاريخ عملية التقطيع — نفس أول ثلاث مفاتيح من BUSINESS_DATE. */
@@ -208,7 +208,7 @@ app.put("/api/reports/returns", auth, async (req, res) => {
       `INSERT INTO reports (reporter,type,payload,company_id)
        VALUES ('anonymous','returns',$1::jsonb,$2)
        RETURNING *`,
-      [await stampRef(pool, "returns", payload, companyId), companyId]
+      [stampEntry(req, await stampRef(pool, "returns", payload, companyId)), companyId]
     );
 
     auditCreate(req, ins.rows[0]);
@@ -258,7 +258,7 @@ app.put("/api/reports/qcs", auth, async (req, res) => {
       `INSERT INTO reports (reporter,type,payload,company_id)
        VALUES ('anonymous','qcs',$1::jsonb,$2)
        RETURNING *`,
-      [await stampRef(pool, "qcs", payload, companyId), companyId]
+      [stampEntry(req, await stampRef(pool, "qcs", payload, companyId)), companyId]
     );
     auditCreate(req, ins.rows[0]);
     return res.status(201).json({ ok: true, report: ins.rows[0], method: "insert" });

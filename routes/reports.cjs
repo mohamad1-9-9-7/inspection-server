@@ -159,11 +159,28 @@ async function stampRef(q, type, payload, companyId = null) {
    predate references — so re-merge the stored refNo whenever the row has one.
    Used as the SET expression everywhere payload is overwritten; $N is the
    incoming payload parameter. */
+/* Same rule for `_entry` (who saved the record first, and when — see
+   stampEntry): written once at INSERT, it must survive every edit whatever
+   payload the client sends back. jsonb_strip_nulls drops the keys the stored
+   row does not have, so `x || '{}'` leaves x unchanged. */
 const KEEP_REF = (p) => `
-  CASE WHEN payload ? 'refNo'
-       THEN ${p}::jsonb || jsonb_build_object('refNo', payload->'refNo')
-       ELSE ${p}::jsonb
-  END`;
+  (${p}::jsonb || jsonb_strip_nulls(jsonb_build_object(
+     'refNo',  payload->'refNo',
+     '_entry', payload->'_entry'
+  )))`;
+
+/** Stamp who entered a record and when — INSERT only. The account comes from
+ *  the token (the client-sent `reporter` is only a fallback), the time from
+ *  the server clock. Always overwrites, so a client cannot forge it. Shown to
+ *  admins only, on the report view pages. */
+function stampEntry(req, payload, reporter) {
+  if (!payload || typeof payload !== "object") return payload;
+  const u = req?.user || {};
+  const by = String(u.username || reporter || "").trim() || "unknown";
+  const _entry = { at: new Date().toISOString(), by };
+  if (u.uid != null) _entry.uid = u.uid;
+  return { ...payload, _entry };
+}
 
 /* ============================================================
    Audit trail (report_audit table)
@@ -641,7 +658,7 @@ app.post("/api/reports", auth, async (req, res) => {
       }
     }
 
-    const stamped = await stampRef(pool, type, payload, companyId);
+    const stamped = stampEntry(req, await stampRef(pool, type, payload, companyId), reporter);
 
     const ins = await pool.query(
       `INSERT INTO reports (reporter, type, payload, company_id)
@@ -707,7 +724,7 @@ app.put("/api/reports", auth, async (req, res) => {
       return res.json({ ok: true, report: upd.rows[0], method: "update" });
     }
 
-    const stamped = await stampRef(pool, type, payload, companyId);
+    const stamped = stampEntry(req, await stampRef(pool, type, payload, companyId), reporter);
 
     const ins = await pool.query(
       `INSERT INTO reports (reporter, type, payload, company_id)
@@ -737,7 +754,7 @@ app.put("/api/reports", auth, async (req, res) => {
 industries.registerReportRoutes(app, {
   pool, isObj, auth, pingBypass, readLimiter,
   companyIdOf, companyIdForWrite, fetchOldByTypeDate,
-  KEEP_REF, auditWrite, auditCreate, stampRef,
+  KEEP_REF, auditWrite, auditCreate, stampRef, stampEntry,
 });
 
 app.put("/api/reports/:type([A-Za-z_][A-Za-z0-9_-]*)", auth, async (req, res) => {
@@ -788,7 +805,7 @@ app.put("/api/reports/:type([A-Za-z_][A-Za-z0-9_-]*)", auth, async (req, res) =>
       return res.json({ ok: true, report: upd.rows[0], method: "update" });
     }
 
-    const stamped = await stampRef(pool, type, payload, companyId);
+    const stamped = stampEntry(req, await stampRef(pool, type, payload, companyId), reporter);
 
     const ins = await pool.query(
       `INSERT INTO reports (reporter, type, payload, company_id)
