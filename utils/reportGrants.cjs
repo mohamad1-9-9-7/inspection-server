@@ -49,7 +49,7 @@ const posCommon = (p) => [
   [`${p}_temperature`, "temperature"], [`${p}_daily_cleanliness`, "cleanliness"],
   [`${p}_personal_hygiene`, "hygiene"], [`${p}_pest_control`, "pest"],
   [`${p}_receiving_log_butchery`, "receiving"], [`${p}_traceability_log`, "traceability"],
-  [`${p}_sanitizer_concentration`, "sanitizer"],
+  [`${p}_sanitizer_concentration`, "sanitizer"], [`${p}_receiving_rejection`, "rejection"],
 ];
 add("POS 10", [...posCommon("pos10"), ["pos10_equipment_inspection", "equipment"]]);
 add("POS 11", [...posCommon("pos11"), ["pos11_equipment_inspection", "equipment"]]);
@@ -57,12 +57,13 @@ add("POS 15", [...posCommon("pos15"), ["pos15_equipment_inspection", "equip_sani
 add("POS 6", [
   ["pos6_coolers_temperature", "coolers"], ["pos6_personal_hygiene", "hygiene"],
   ["pos6_cleaning_checklist", "cleaning"], ["pos6_equipment_inspection", "equipment"],
-  ["pos6_receiving_log_butchery", "receiving"],
+  ["pos6_receiving_log_butchery", "receiving"], ["pos6_receiving_rejection", "rejection"],
 ]);
 const ftr = (p) => [
   [`${p}_temperature`, "temperature"], [`${p}_personal_hygiene`, "hygiene"],
   [`${p}_oil_calibration`, "oil"], [`${p}_daily_cleanliness`, "cleanliness"],
   [`${p}_cooking_temperature_log`, "cook"], [`${p}_receiving_log_butchery`, "receiving"],
+  [`${p}_receiving_rejection`, "rejection"],
 ];
 add("FTR 1", ftr("ftr1"));
 add("FTR 2", ftr("ftr2"));
@@ -74,7 +75,7 @@ add("POS 19", [
   ["pos19_dry_store_temp_humidity", "dryStore"], ["pos19_defrosting_record", "defrosting"],
   ["pos19_cleaning_programme_schedule", "cleaningProgramme"], ["pos19_daily_cleaning", "dailyCleaningButchery"],
   ["pos19_personal_hygiene", "personalHygiene"], ["pos19_sanitizer_concentration", "sanitizerConcentration"],
-  ["pos19_receiving_log_butchery", "receivingLog"], ["pos19_traceability_log", "traceability"],
+  ["pos19_receiving_log_butchery", "receivingLog"], ["pos19_receiving_rejection", "receivingRejection"], ["pos19_traceability_log", "traceability"],
   ["pos19_finished_product_monitoring", "finishedProduct"], ["pos19_equipment_inspection", "equipmentInspection"],
   ["pos19_calibration_log", "calibration"], ["pos19_glass_items_condition", "glassItemsCondition"],
   ["pos19_wooden_items_condition", "woodenItemsCondition"], ["pos19_oil_quality_monitoring", "oilQuality"],
