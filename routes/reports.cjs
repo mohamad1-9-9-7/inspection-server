@@ -223,11 +223,10 @@ function auditUser(req) {
 }
 
 function auditIp(req) {
-  return (
-    String(req.headers["x-forwarded-for"] || "").split(",")[0].trim() ||
-    req.socket?.remoteAddress ||
-    null
-  );
+  // Spoof-resistant client IP (see utils/rateLimit.cjs) so the audit trail
+  // records the address Render saw, not a forged X-Forwarded-For prefix.
+  if (typeof deps.clientIp === "function") return deps.clientIp(req) || null;
+  return req.socket?.remoteAddress || null;
 }
 
 /* Temperature sheets saved from the computer → alerts (utils/alertEngine.cjs).

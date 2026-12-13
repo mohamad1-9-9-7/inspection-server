@@ -40,6 +40,14 @@ const PORT = process.env.PORT || 5000;
 
 app.disable("x-powered-by");
 
+/* Behind Render's load balancer (one proxy). Trust exactly that many hops so
+   req.ip — and clientIp() in utils/rateLimit.cjs — resolve to the address the
+   proxy appended (the real client), NOT a forged X-Forwarded-For prefix a
+   script can send to dodge every per-IP rate limit. Never trust *all* hops
+   (trust proxy = true), which would take the leftmost, client-written entry.
+   Override with TRUSTED_PROXY_HOPS if the edge ever changes. */
+app.set("trust proxy", Math.max(1, Number(process.env.TRUSTED_PROXY_HOPS) || 1));
+
 /* Baseline security headers. The API answers JSON (and a few downloads),
    never pages, so it can refuse to be framed or sniffed outright. */
 app.use((req, res, next) => {

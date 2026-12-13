@@ -6,6 +6,12 @@ module.exports = function registerAdminRoutes(app, deps = {}) {
   const { pool, clampInt, normText, rlCheck, rlReset, genSalt, hashPw, verifyPw, signToken,
           requireAuthStrict, requireSuperAdmin, verifyToken, tokenFromReq,
           userLocked = () => 0, userFailed = () => {}, userReset = () => {} } = deps;
+  /* The real client IP, spoof-resistant behind Render (see utils/rateLimit.cjs).
+     Used as the login throttle key, so it must NOT be a header the caller can
+     forge; fall back to the socket only if the helper wasn't wired in. */
+  const clientIp = typeof deps.clientIp === "function"
+    ? deps.clientIp
+    : (req) => req.socket?.remoteAddress || "unknown";
   const SCRYPT_PFX = "scrypt:";
   const DUMMY_SALT = typeof genSalt === "function" ? genSalt() : SCRYPT_PFX + "00";
 
@@ -144,7 +150,7 @@ app.get("/api/presence/stats", async (_req, res) => {
 /* POST /api/auth/login  { username, password } */
 app.post("/api/auth/login", async (req, res) => {
   try {
-    const ip       = req.headers["x-forwarded-for"]?.split(",")[0]?.trim() || req.socket.remoteAddress || "unknown";
+    const ip       = clientIp(req);
     const username = normText(req.body?.username);
     const password = normText(req.body?.password);
 
@@ -393,7 +399,7 @@ app.post("/api/auth/logout", async (req, res) => {
     const username = tok ? normText(tok.username) : "";
     if (username) {
       const uid = tok.uid || null;
-      const ip = req.headers["x-forwarded-for"]?.split(",")[0]?.trim() || req.socket.remoteAddress || "";
+      const ip = clientIp(req);
       await pool.query(
         `INSERT INTO activity_log (user_id, username, action, ip_addr)
          VALUES ($1, $2, 'logout', $3)`,

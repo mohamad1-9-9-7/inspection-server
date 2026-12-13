@@ -68,9 +68,20 @@ if (typeof _loginSweep.unref === "function") _loginSweep.unref();
    Behind Render the socket address is the load balancer, so the
    real client is the first hop of X-Forwarded-For.
 ============================================================ */
+/* The LAST hop of X-Forwarded-For is the one Render itself appended — the
+   address that actually connected to the edge (the real client). Any hop
+   BEFORE it is written by the caller and forgeable, so the old
+   `split(",")[0]` (first hop) let a script rotate the header for unlimited
+   attempts against every per-IP bucket. Take the hop the trusted proxy
+   added instead: TRUSTED_PROXY_HOPS from the right (default 1 = last entry).
+   Keep in step with app.set("trust proxy", …) in index.cjs. */
 function clientIp(req) {
   const xf = String(req.headers?.["x-forwarded-for"] || "");
-  if (xf) return xf.split(",")[0].trim();
+  const hops = xf.split(",").map((s) => s.trim()).filter(Boolean);
+  if (hops.length) {
+    const trust = Math.max(1, Number(process.env.TRUSTED_PROXY_HOPS) || 1);
+    return hops[Math.max(0, hops.length - trust)];
+  }
   return req.ip || req.socket?.remoteAddress || "unknown";
 }
 
