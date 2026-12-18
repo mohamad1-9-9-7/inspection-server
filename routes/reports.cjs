@@ -2,6 +2,16 @@ const cloudinary = require("cloudinary").v2;
 const alertEngine = require("../utils/alertEngine.cjs");
 const { purgeDeletedReportImages } = require("../utils/reportImages.cjs");
 const { runAsPlatform } = require("../utils/tenantContext.cjs");
+const { isMultiPerDay } = require("../utils/multiPerDay.cjs");
+
+/* A date-keyed write (PUT /api/reports, PUT /api/reports/:type) updates EVERY
+   row of that type and day — for a type with several records a day that would
+   overwrite them all with one payload. Those types are written by id only. */
+const MULTI_PER_DAY_REFUSAL = (type) => ({
+  ok: false,
+  error: "MULTI_PER_DAY_TYPE",
+  message: `"${type}" keeps several records per day: create with POST /api/reports, update with PUT /api/reports/:id.`,
+});
 
 /* A deleted report's photos go from Cloudinary too (utils/reportImages.cjs).
    After the answer, never awaited by the request; run as the platform so the
@@ -688,6 +698,7 @@ app.put("/api/reports", auth, async (req, res) => {
     const payload0 = req.body?.payload;
 
     if (!type) return res.status(400).json({ ok: false, error: "type required" });
+    if (isMultiPerDay(type)) return res.status(409).json(MULTI_PER_DAY_REFUSAL(type));
     if (!payload0 || typeof payload0 !== "object") {
       return res.status(400).json({ ok: false, error: "payload object required" });
     }
@@ -760,6 +771,7 @@ app.put("/api/reports/:type([A-Za-z_][A-Za-z0-9_-]*)", auth, async (req, res) =>
   try {
     const type = normText(req.params.type);
     if (!type) return res.status(400).json({ ok: false, error: "type param required" });
+    if (isMultiPerDay(type)) return res.status(409).json(MULTI_PER_DAY_REFUSAL(type));
 
     let payload = req.body?.payload;
     if (!payload || typeof payload !== "object") {

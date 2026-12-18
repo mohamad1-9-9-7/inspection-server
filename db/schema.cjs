@@ -1,3 +1,5 @@
+const { MULTI_PER_DAY_TYPES, multiPerDaySqlList } = require("../utils/multiPerDay.cjs");
+
 module.exports = async function ensureSchema({ pool, genSalt, hashPw }) {
   await pool.query(`
     CREATE TABLE IF NOT EXISTS reports (
@@ -509,7 +511,7 @@ module.exports = async function ensureSchema({ pool, genSalt, hashPw }) {
       const { rows: dupRows } = await pool.query(`
         SELECT type
           FROM reports
-         WHERE type <> 'maintenance' AND payload->>'reportDate' IS NOT NULL
+         WHERE type NOT IN (${multiPerDaySqlList()}) AND payload->>'reportDate' IS NOT NULL
          GROUP BY type, COALESCE(company_id, 1), payload->>'reportDate'
         HAVING COUNT(*) > 1
       `);
@@ -526,11 +528,59 @@ module.exports = async function ensureSchema({ pool, genSalt, hashPw }) {
       await pool.query(`
         CREATE UNIQUE INDEX ux_reports_type_reportdate
           ON reports (COALESCE(company_id, 1), type, ((payload->>'reportDate')))
-         WHERE type <> 'maintenance'${exclude}
+         WHERE type NOT IN (${multiPerDaySqlList()})${exclude}
       `);
     }
   } catch (e) {
     console.warn("[schema] ux_reports_type_reportdate widen skipped:", e?.message || e);
+  }
+
+  /* A type added to utils/multiPerDay.cjs after the index was built is still
+     held to one record a day by the live index. Rebuild it, keeping every
+     exclusion it already had, then swap it in — the old index stays live
+     until the new one exists, so the one-per-day guard is never missing for
+     the other types. Plain JS try/catch (see the widen block above): a
+     failure only logs, it never stops the boot. */
+  try {
+    const { rows: idxRows } = await pool.query(
+      `SELECT indexdef FROM pg_indexes WHERE schemaname='public' AND indexname='ux_reports_type_reportdate'`
+    );
+    const def = idxRows[0]?.indexdef || "";
+    const missing = MULTI_PER_DAY_TYPES.filter((t) => !def.includes(`'${t}'`));
+    if (def && missing.length) {
+      const { rows: dupRows } = await pool.query(`
+        SELECT DISTINCT type
+          FROM reports
+         WHERE type NOT IN (${multiPerDaySqlList()}) AND payload->>'reportDate' IS NOT NULL
+         GROUP BY type, COALESCE(company_id, 1), payload->>'reportDate'
+        HAVING COUNT(*) > 1
+      `);
+      const dupTypes = [...new Set(dupRows.map((r) => r.type))];
+      const exclude = dupTypes.length
+        ? ` AND type NOT IN (${dupTypes.map((t) => `'${String(t).replace(/'/g, "''")}'`).join(",")})`
+        : "";
+      await pool.query(`DROP INDEX IF EXISTS ux_reports_type_reportdate_next`);
+      await pool.query(`
+        CREATE UNIQUE INDEX ux_reports_type_reportdate_next
+          ON reports (COALESCE(company_id, 1), type, ((payload->>'reportDate')))
+         WHERE type NOT IN (${multiPerDaySqlList()})${exclude}
+      `);
+      const client = await pool.connect();
+      try {
+        await client.query("BEGIN");
+        await client.query(`DROP INDEX ux_reports_type_reportdate`);
+        await client.query(`ALTER INDEX ux_reports_type_reportdate_next RENAME TO ux_reports_type_reportdate`);
+        await client.query("COMMIT");
+        console.log(`[schema] ux_reports_type_reportdate rebuilt — several records a day now allowed for: ${missing.join(", ")}`);
+      } catch (e) {
+        await client.query("ROLLBACK").catch(() => {});
+        throw e;
+      } finally {
+        client.release();
+      }
+    }
+  } catch (e) {
+    console.warn("[schema] ux_reports_type_reportdate multi-per-day rebuild skipped:", e?.message || e);
   }
 
   /* Same widening for the business-date range index (backs ?from=&to=).
