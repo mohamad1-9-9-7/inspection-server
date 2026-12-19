@@ -87,7 +87,7 @@ add("PRODUCTION", [
   ["prod_defrosting_record", "defrost"], ["prd_traceability_log", "trace"],
   ["prod_online_cutting", "cutting"], ["prod_dried_meat", "dried"],
   ["prod_equipment_inspection", "equipment"], ["prod_sanitizer_concentration", "sanitizer"],
-  ["prod_veg_sanitation_ccp", "vegSanitation"],
+  ["prod_veg_sanitation_ccp", "vegSanitation"], ["prod_receiving_log_butchery", "receiving"],
 ]);
 
 const TYPE_REPORT = T;
