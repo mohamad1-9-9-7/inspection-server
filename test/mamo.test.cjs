@@ -119,10 +119,10 @@ test("database flow", { skip: !LOCAL && "TEST_DATABASE_URL (localhost) not set" 
   registerMamoWebhook(fakeApp, { pool, billingCtx: ctx });
   registerMamoBillingRoutes(fakeApp, { pool, requireAuthStrict, requireSuperAdmin, billingCtx: ctx });
 
-  async function run(key, { user = null, body = {}, headers = {}, rawBody = null } = {}) {
+  async function run(key, { user = null, body = {}, headers = {}, rawBody = null, params = {} } = {}) {
     const handlers = routes[key];
     assert.ok(handlers, `route ${key}`);
-    const req = { method: key.split(" ")[0], user, body: rawBody ?? body, headers, query: {}, params: {}, socket: {} };
+    const req = { method: key.split(" ")[0], user, body: rawBody ?? body, headers, query: {}, params, socket: {} };
     const res = {
       statusCode: 200, payload: undefined, headers: {},
       status(c) { this.statusCode = c; return this; },
@@ -143,6 +143,10 @@ test("database flow", { skip: !LOCAL && "TEST_DATABASE_URL (localhost) not set" 
     return run("POST /api/billing/webhook", { rawBody: raw, headers });
   };
   const sql = async (q, v) => (await pool.query(q, v)).rows;
+  // The owner makes the payment link for a company (customers never pay in the app).
+  const ownerUser = { isSuperAdmin: true, username: "owner" };
+  const link = (companyId, body, user = ownerUser) =>
+    run("POST /api/billing/mamo/companies/:id/link", { user, body, params: { id: String(companyId) } });
   const today = mb.uaeToday();
 
   // Company 1 = exempt (first run of the column). Company 2 = a trial, one branch, lapsed.
@@ -160,37 +164,40 @@ test("database flow", { skip: !LOCAL && "TEST_DATABASE_URL (localhost) not set" 
     assert.equal(await isReadOnly(pool, 1), false);
   });
 
-  await t.test("exempt company: no checkout", async () => {
-    const r = await run("POST /api/billing/checkout", { user: { companyId: 1, isAdmin: true }, body: { term: "12" } });
+  await t.test("exempt company: no payment link", async () => {
+    const r = await link(1, { term: "12" });
     assert.equal(r.statusCode, 409);
     assert.equal(r.payload.error, "billing_exempt");
     const s = await run("GET /api/billing/status", { user: { companyId: 1 } });
     assert.equal(s.payload.exempt, true);
   });
 
-  await t.test("non-admin cannot check out; bad term refused", async () => {
-    assert.equal((await run("POST /api/billing/checkout", { user: { companyId: cid }, body: { term: "12" } })).statusCode, 403);
-    assert.equal((await run("POST /api/billing/checkout", { user: admin, body: { term: "24" } })).statusCode, 400);
+  await t.test("customers have no payment route; bad term refused", async () => {
+    assert.equal(routes["POST /api/billing/checkout"], undefined);
+    assert.equal(routes["POST /api/billing/cancel"], undefined);
+    assert.equal((await link(cid, { term: "24" })).statusCode, 400);
   });
 
   let subRow;
   await t.test("checkout: subscription (monthly × 12) + inline link at 300", async () => {
-    const r = await run("POST /api/billing/checkout", { user: admin, body: { term: "12", lang: "ar" } });
+    const r = await link(cid, { term: "12", lang: "ar" });
     assert.equal(r.statusCode, 200, JSON.stringify(r.payload));
     assert.match(r.payload.url, /mamopay\.com\/pay\//);
     const sub = calls.find((c) => c.path === "/subscriptions");
     assert.deepEqual(sub.body, { frequency: "monthly", frequency_interval: 1, payment_quantity: 12 });
-    const link = calls.find((c) => c.path === "/links");
-    assert.equal(link.body.amount, 300);
-    assert.equal(link.body.link_type, "inline");
-    assert.equal(link.body.subscription_id, "MPB-SUB-T1");
-    assert.equal(link.body.lang, "ar");
-    assert.equal(link.body.processing_fee_percentage, undefined); // owner pays the fee by default
-    assert.ok(link.headers["Idempotency-Key"]);
+    const lk = calls.find((c) => c.path === "/links");
+    assert.equal(lk.body.amount, 300);
+    assert.match(lk.body.return_url, /\/payment-result\?status=success&lang=ar$/);
+    assert.equal(lk.body.custom_data.company, String(cid));
+    assert.equal(lk.body.link_type, "inline");
+    assert.equal(lk.body.subscription_id, "MPB-SUB-T1");
+    assert.equal(lk.body.lang, "ar");
+    assert.equal(lk.body.processing_fee_percentage, undefined); // owner pays the fee by default
+    assert.ok(lk.headers["Idempotency-Key"]);
     [subRow] = await sql(`SELECT * FROM mamo_subscriptions WHERE company_id=$1`, [cid]);
     assert.equal(subRow.status, "pending");
     // Same checkout again: same link, no second subscription.
-    const again = await run("POST /api/billing/checkout", { user: admin, body: { term: "12" } });
+    const again = await link(cid, { term: "12" });
     assert.equal(again.payload.reused, true);
     assert.equal(calls.filter((c) => c.path === "/subscriptions").length, 1);
   });
@@ -238,10 +245,8 @@ test("database flow", { skip: !LOCAL && "TEST_DATABASE_URL (localhost) not set" 
     assert.equal(s.payments_count, 1);
   });
 
-  await t.test("a running commitment cannot be cancelled by the customer, nor re-bought", async () => {
-    const r = await run("POST /api/billing/cancel", { user: admin });
-    assert.equal(r.payload.error, "commitment_active");
-    const b = await run("POST /api/billing/checkout", { user: admin, body: { term: "6" } });
+  await t.test("a running commitment cannot be sold again before the renewal window", async () => {
+    const b = await link(cid, { term: "6" });
     assert.equal(b.payload.error, "renewal_not_open_yet");
   });
 
@@ -302,7 +307,7 @@ test("database flow", { skip: !LOCAL && "TEST_DATABASE_URL (localhost) not set" 
     const st = await run("GET /api/billing/status", { user: { companyId: cid } });
     assert.equal(st.payload.renew.open, true);
     assert.equal(st.payload.renew.notice, true);
-    const r = await run("POST /api/billing/checkout", { user: admin, body: { term: "6" } });
+    const r = await link(cid, { term: "6" });
     assert.equal(r.statusCode, 200, JSON.stringify(r.payload));
     const sub = calls.filter((c) => c.path === "/subscriptions").pop();
     assert.equal(sub.body.payment_quantity, 6);
@@ -322,7 +327,7 @@ test("database flow", { skip: !LOCAL && "TEST_DATABASE_URL (localhost) not set" 
     const st = await run("GET /api/billing/status", { user: { companyId: c4 } });
     assert.equal(st.payload.renew.open, true);
     assert.equal(st.payload.renew.lapsed, true);
-    const r = await run("POST /api/billing/checkout", { user: { companyId: c4, isAdmin: true }, body: { term: "12" } });
+    const r = await link(c4, { term: "12" });
     assert.equal(r.statusCode, 200, JSON.stringify(r.payload));
     assert.equal(calls.filter((c) => c.path === "/subscriptions").pop().body.monthly_start_date, undefined);
     const [n] = await sql(`SELECT renews_id, commitment_start FROM mamo_subscriptions WHERE company_id=$1 AND status='pending'`, [c4]);
@@ -331,10 +336,9 @@ test("database flow", { skip: !LOCAL && "TEST_DATABASE_URL (localhost) not set" 
 
   await t.test("multi-branch company: contact us, then the owner's custom package", async () => {
     const [{ id: big }] = await sql(`INSERT INTO companies (name, status, branches) VALUES ('Big Chain', 'active', 4) RETURNING id`);
-    const u = { companyId: big, isAdmin: true };
-    assert.equal((await run("POST /api/billing/checkout", { user: u, body: { term: "12" } })).payload.error, "custom_package_required");
+    assert.equal((await link(big, { term: "12" })).payload.error, "custom_package_required");
     await pool.query(`UPDATE companies SET custom_monthly=1100, custom_months=12 WHERE id=$1`, [big]);
-    const r = await run("POST /api/billing/checkout", { user: u, body: { term: "custom" } });
+    const r = await link(big, { term: "custom" });
     assert.equal(r.statusCode, 200);
     assert.equal(calls.filter((c) => c.path === "/links").pop().body.amount, 1100);
   });
@@ -342,10 +346,10 @@ test("database flow", { skip: !LOCAL && "TEST_DATABASE_URL (localhost) not set" 
   await t.test("fee on the customer: processing_fee_percentage sent, fee line on the invoice", async () => {
     await mb.saveSettings(pool, { feePayer: "customer", feePct: 2.5 }, "owner");
     const [{ id: c3 }] = await sql(`INSERT INTO companies (name, status, branches) VALUES ('Cafe', 'active', 1) RETURNING id`);
-    const r = await run("POST /api/billing/checkout", { user: { companyId: c3, isAdmin: true }, body: { term: "6" } });
+    const r = await link(c3, { term: "6" });
     assert.equal(r.statusCode, 200);
-    const link = calls.filter((c) => c.path === "/links").pop();
-    assert.equal(link.body.processing_fee_percentage, 2.5);
+    const lk = calls.filter((c) => c.path === "/links").pop();
+    assert.equal(lk.body.processing_fee_percentage, 2.5);
     const [s3] = await sql(`SELECT mamo_subscription_id, mamo_link_id FROM mamo_subscriptions WHERE company_id=$1`, [c3]);
     const p = { ...pay1, id: "PAY-C1", amount: 358.75, subscription_id: s3.mamo_subscription_id, payment_link_id: s3.mamo_link_id };
     payments.set(p.id, p);

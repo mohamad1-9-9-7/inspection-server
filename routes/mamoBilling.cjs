@@ -115,7 +115,6 @@ function registerMamoBillingRoutes(app, deps) {
     req.companyId = id;
     return next();
   }
-  const adminOnly = (req, res, next) => (req.user?.isAdmin ? next() : res.status(403).json({ ok: false, error: "admin_required" }));
   const owner = [strict, superOnly];
 
   async function loadCompany(db, id) {
@@ -192,13 +191,19 @@ function registerMamoBillingRoutes(app, deps) {
     } catch (e) { return fail(res, e, "GET /api/billing/status"); }
   });
 
-  /* Open (or reuse) a checkout. A company with a running commitment may only
-     RENEW, inside the renewal window; the new subscription starts charging
-     the day after the old commitment ends. */
-  app.post("/api/billing/checkout", strict, companyAccount, adminOnly, async (req, res) => {
+  /* The OWNER makes a payment link for a company and sends it (WhatsApp /
+     e-mail) — customers never pay inside the app (decided Dec 2026). The
+     link is a Mamo monthly subscription tied to the company (custom_data),
+     so the webhook still knows who paid. A company with a running
+     commitment may only RENEW, inside the renewal window (or fresh, once a
+     commitment lapsed); a renewal starts charging the day after the old
+     commitment ends. Asking again within 24 h hands back the same link. */
+  app.post("/api/billing/mamo/companies/:id/link", ...owner, async (req, res) => {
     try {
       if (!mamo.configured()) throw refusal(503, "mamo_not_configured");
-      const company = await loadCompany(pool, req.companyId);
+      const companyId = Number(req.params.id);
+      if (!(Number.isInteger(companyId) && companyId > 0)) throw refusal(400, "company_required");
+      const company = await loadCompany(pool, companyId);
       if (!company) throw refusal(404, "company_not_found");
       if (company.billing_exempt) throw refusal(409, "billing_exempt");
       if (company.disabled_at) throw refusal(403, "company_disabled");
@@ -208,7 +213,7 @@ function registerMamoBillingRoutes(app, deps) {
       if (!pkg) throw refusal(400, "term_invalid");
       const lang = req.body?.lang === "ar" ? "ar" : "en";
 
-      const subs = await subsOf(pool, req.companyId);
+      const subs = await subsOf(pool, companyId);
       const sum = summarize(company, subs);
       let renewsId = null;
       let startDay = null;
@@ -224,7 +229,7 @@ function registerMamoBillingRoutes(app, deps) {
       // The same checkout asked again (double tap, back button): hand back the open link.
       const reuse = subs.find((s) => s.status === "pending" && s.payment_url && s.term === pkg.term
         && (s.renews_id || null) === renewsId && Date.now() - new Date(s.created_at).getTime() < 24 * 3600 * 1000);
-      if (reuse) return res.json({ ok: true, url: reuse.payment_url, reused: true });
+      if (reuse) return res.json({ ok: true, url: reuse.payment_url, reused: true, subscriptionId: reuse.id });
       // Any other unpaid checkout of this company is closed first.
       for (const s of subs.filter((x) => x.status === "pending")) {
         await mb.cancelAtMamo(s).catch(() => {});
@@ -235,7 +240,7 @@ function registerMamoBillingRoutes(app, deps) {
       const row = (await pool.query(
         `INSERT INTO mamo_subscriptions (company_id, term, months, monthly_amount, fee_payer, fee_pct, renews_id, commitment_start, created_by)
          VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING id`,
-        [req.companyId, pkg.term, pkg.months, pkg.monthly, fee.feePayer, fee.feePayer === "customer" ? fee.feePct : 0,
+        [companyId, pkg.term, pkg.months, pkg.monthly, fee.feePayer, fee.feePayer === "customer" ? fee.feePct : 0,
           renewsId, startDay, String(req.user?.username || "")]
       )).rows[0];
 
@@ -251,15 +256,16 @@ function registerMamoBillingRoutes(app, deps) {
           amount_currency: "AED",
           link_type: "inline",
           subscription_id: msub.identifier,
-          return_url: `${app}/my-billing?mamo=success&sub=${row.id}`,
-          failure_return_url: `${app}/my-billing?mamo=failed&sub=${row.id}`,
+          // Public pages: the customer who pays from a sent link is usually not signed in.
+          return_url: `${app}/payment-result?status=success&lang=${lang}`,
+          failure_return_url: `${app}/payment-result?status=failed&lang=${lang}`,
           terms_and_conditions_url: `${app}/terms`,
           lang,
           send_customer_comms: true,
           external_id: `ip-sub-${row.id}`,
-          custom_data: { sub: String(row.id), company: String(req.companyId) },
+          custom_data: { sub: String(row.id), company: String(companyId) },
           payment_methods: ["card", "wallet"],
-          internal_note: `company #${req.companyId} ${company.name}`.slice(0, 200),
+          internal_note: `company #${companyId} ${company.name}`.slice(0, 200),
         };
         if (fee.feePayer === "customer" && fee.feePct > 0) linkBody.processing_fee_percentage = fee.feePct;
         if (company.contact_email) linkBody.email = company.contact_email;
@@ -273,7 +279,7 @@ function registerMamoBillingRoutes(app, deps) {
           `UPDATE mamo_subscriptions SET mamo_subscription_id=$2, mamo_link_id=$3, payment_url=$4, updated_at=now() WHERE id=$1`,
           [row.id, msub.identifier, link.id, link.payment_url]
         );
-        return res.json({ ok: true, url: link.payment_url });
+        return res.json({ ok: true, url: link.payment_url, subscriptionId: row.id });
       } catch (e) {
         await pool.query(
           `UPDATE mamo_subscriptions SET status='cancelled', cancelled_at=now(), cancelled_by='system', cancel_reason=$2, last_error=$2, updated_at=now() WHERE id=$1`,
@@ -281,28 +287,7 @@ function registerMamoBillingRoutes(app, deps) {
         );
         throw e;
       }
-    } catch (e) { return fail(res, e, "POST /api/billing/checkout"); }
-  });
-
-  /* The customer drops a checkout it never paid. A running commitment is
-     NOT cancellable here — that is the contract (the owner can). */
-  app.post("/api/billing/cancel", strict, companyAccount, adminOnly, async (req, res) => {
-    try {
-      const subs = await subsOf(pool, req.companyId);
-      const pending = subs.filter((s) => s.status === "pending");
-      if (!pending.length) {
-        const running = subs.find((s) => ["active", "past_due", "scheduled"].includes(s.status));
-        throw refusal(409, running ? "commitment_active" : "nothing_to_cancel");
-      }
-      for (const s of pending) {
-        await mb.cancelAtMamo(s);
-        await pool.query(
-          `UPDATE mamo_subscriptions SET status='cancelled', cancelled_at=now(), cancelled_by=$2, cancel_reason='checkout dropped by the customer', updated_at=now() WHERE id=$1`,
-          [s.id, String(req.user?.username || "")]
-        );
-      }
-      return res.json({ ok: true, cancelled: pending.length });
-    } catch (e) { return fail(res, e, "POST /api/billing/cancel"); }
+    } catch (e) { return fail(res, e, "POST /api/billing/mamo/companies/:id/link"); }
   });
 
   /* ---------------- owner ---------------- */
@@ -311,7 +296,8 @@ function registerMamoBillingRoutes(app, deps) {
     try {
       const companies = (await pool.query(
         `SELECT c.id, c.name, c.branches, c.is_trial, c.status, c.billing_exempt, c.custom_monthly::float AS custom_monthly,
-                c.custom_months, c.grace_days, to_char(c.end_date, 'YYYY-MM-DD') AS end_date, ${READ_ONLY_SQL} AS read_only
+                c.custom_months, c.grace_days, to_char(c.end_date, 'YYYY-MM-DD') AS end_date, ${READ_ONLY_SQL} AS read_only,
+                c.contact_name, c.contact_phone, c.contact_email, c.disabled_at
            FROM companies c ORDER BY c.id`
       )).rows;
       const subs = (await pool.query(`SELECT ${mb.SUB_COLS} FROM mamo_subscriptions s ORDER BY s.id DESC`)).rows;

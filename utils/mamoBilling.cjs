@@ -416,8 +416,8 @@ async function raiseNotices(pool, raiseAlert) {
   for (const s of ending.rows) {
     await raiseAlert(pool, {
       companyId: s.company_id, rule: "billing", severity: "warning",
-      title: `Your commitment ends on ${s.commitment_end} — renew or it stops`,
-      body: `Renew for 12 or 6 months from Billing. Without a renewal the account turns read-only ${GRACE_DAYS} days after ${s.commitment_end}.`,
+      title: `Your commitment ends on ${s.commitment_end} — renewal needed`,
+      body: `INSPECT PRO will send you a renewal payment link (12 or 6 months). Without a renewal the account turns read-only ${GRACE_DAYS} days after ${s.commitment_end}.`,
       link: "/my-billing", dedupeKey: `billing:renew:${s.id}`, data: { subscriptionId: s.id, commitmentEnd: s.commitment_end },
     }).catch(() => {});
   }
