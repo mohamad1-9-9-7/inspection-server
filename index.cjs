@@ -29,7 +29,6 @@ const registerMailerRoutes = require("./routes/mailer.cjs");
 const registerAuditRoutes = require("./routes/audit.cjs");
 const registerDemoRequestRoutes = require("./routes/demoRequests.cjs");
 const registerTrialRoutes = require("./routes/trial.cjs");
-const registerPromoCodeRoutes = require("./routes/promoCodes.cjs");
 const registerMyBillingRoutes = require("./routes/myBilling.cjs");
 const registerAlertRoutes = require("./routes/alerts.cjs");
 const registerInspectorLinkRoutes = require("./routes/inspectorLinks.cjs");
@@ -237,7 +236,7 @@ registerMailerRoutes(app, deps);
 registerAuditRoutes(app, deps);
 registerDemoRequestRoutes(app, deps);
 registerTrialRoutes(app, deps);
-registerPromoCodeRoutes(app, deps);
+// Promo codes + the referrer portal were retired (Dec 2026): one package, no discounts.
 registerMyBillingRoutes(app, { ...deps, billing });
 registerAlertRoutes(app, deps);
 registerInspectorLinkRoutes(app, deps);

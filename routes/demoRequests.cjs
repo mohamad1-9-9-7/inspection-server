@@ -36,7 +36,6 @@
    the row is saved, so a mail problem never loses a lead.
 ============================================================ */
 const { sendPlatformMail } = require("./mailer.cjs");
-const { findUsablePromo } = require("./promoCodes.cjs");
 
 module.exports = function registerDemoRequestRoutes(app, deps = {}) {
   const { pool, requireAuthStrict, requireSuperAdmin, makeLimiter, clientIp } = deps;
@@ -226,9 +225,7 @@ module.exports = function registerDemoRequestRoutes(app, deps = {}) {
       const score = Number(body.quizScore);
       d.quizScore = Number.isInteger(score) && score >= 0 && score <= 100 ? score : null;
       const answers = d.quizScore == null ? null : cleanAnswers(body.quizAnswers);
-      // Only a code that is usable right now is kept (expired / off / used up = dropped).
-      const promo = body.promoCode ? await findUsablePromo(pool, body.promoCode).catch(() => null) : null;
-      d.promoCode = promo ? promo.code : "";
+      d.promoCode = ""; // promo codes retired (Dec 2026)
 
       const keys = Object.keys(FIELDS);
       const cols = [...keys.map((k) => FIELDS[k][0]), "ip", "quiz_score", "quiz_answers", "promo_code"];

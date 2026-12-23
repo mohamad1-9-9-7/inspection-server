@@ -4,10 +4,11 @@
 
    Company admin (its own company only — the token's companyId; under
    TENANT_RLS the database confines it as well):
-     GET    /api/my-billing                 subscription, invoices, proofs, bank details, rate-lock offer
+     GET    /api/my-billing                 subscription, invoices, proofs, bank details
      POST   /api/my-billing/proofs          "I paid": receipt image + amount (+ reference, date, browser OCR)
      DELETE /api/my-billing/proofs/:id      withdraw a proof still waiting for review
-     POST   /api/my-billing/rate-lock       issue the yearly rate-lock invoice (or return the one already issued)
+   (Card payments: routes/mamoBilling.cjs. The promo "rate lock" was retired
+   with promo codes in Dec 2026.)
 
    Platform owner (super-admin):
      GET    /api/payment-proofs?status=     the review queue (pending by default)
@@ -17,32 +18,18 @@
 
    Why in-app and not e-mail: the customer opens the app every day; an
    invoice there cannot land in spam, and the receipt comes back the same way.
-
-   RATE LOCK — the promo code discount lasts one year (companies.promo_until).
-   In the last RATE_LOCK_WINDOW_DAYS before it ends the customer is offered a
-   year paid up front at today's discounted rate. Accepting issues that
-   invoice (kind 'promo_lock'); paying it moves promo_until to its period end.
 ============================================================ */
 const { markInvoicePaid, inTransaction } = require("../utils/billingPayments.cjs");
-const { runAsPlatform } = require("../utils/tenantContext.cjs");
 
-const RATE_LOCK_WINDOW_DAYS = 60;
 const MAX_PENDING_PER_INVOICE = 3;
 const PROOF_URL = /^https:\/\/res\.cloudinary\.com\/[^\s]+$/i;
 
 const todayIso = () => new Date().toISOString().slice(0, 10);
 const isDate = (v) => /^\d{4}-\d{2}-\d{2}$/.test(String(v || ""));
-const daysBetween = (a, b) => Math.round((Date.parse(`${b}T00:00:00Z`) - Date.parse(`${a}T00:00:00Z`)) / 86400000);
 function addDaysIso(iso, n) {
   const d = new Date(`${iso}T00:00:00Z`);
   d.setUTCDate(d.getUTCDate() + n);
   return d.toISOString().slice(0, 10);
-}
-function addMonthsIso(iso, months) {
-  const [y, m, d] = iso.split("-").map(Number);
-  const dt = new Date(Date.UTC(y, m - 1 + months, d));
-  if (dt.getUTCDate() !== d) dt.setUTCDate(0); // 31 Jan + 1 month → 28/29 Feb
-  return dt.toISOString().slice(0, 10);
 }
 
 module.exports = function registerMyBillingRoutes(app, deps = {}) {
@@ -54,7 +41,7 @@ module.exports = function registerMyBillingRoutes(app, deps = {}) {
     console.warn("[my-billing] billing helpers missing — routes not registered");
     return;
   }
-  const { issueInvoice, INVOICE_SELECT, PLAN_PRICE_SQL, EFFECTIVE_STATUS_SQL, round2 } = billing;
+  const { INVOICE_SELECT, EFFECTIVE_STATUS_SQL } = billing;
 
   /* A company ADMIN of a real company. The super-admin has no company of its
      own here — it reviews from the Platform Center instead. */
@@ -77,54 +64,18 @@ module.exports = function registerMyBillingRoutes(app, deps = {}) {
 
   async function loadCompany(db, companyId) {
     const q = await db.query(
-      `SELECT c.id, c.name, c.branches, c.is_trial, c.promo_code, c.promo_kind,
-              c.promo_amount::float AS promo_amount,
-              to_char(c.promo_until, 'YYYY-MM-DD') AS promo_until,
+      `SELECT c.id, c.name, c.branches, c.is_trial, c.billing_exempt,
               ${EFFECTIVE_STATUS_SQL} AS status,
               to_char(c.start_date, 'YYYY-MM-DD') AS start_date,
               to_char(c.end_date,   'YYYY-MM-DD') AS end_date,
-              COALESCE(c.price, ${PLAN_PRICE_SQL})::float AS price,
-              COALESCE(NULLIF(c.currency,''), p.currency, 'AED') AS currency,
-              p.name AS plan_name
-         FROM companies c LEFT JOIN plans p ON p.id = c.plan_id
+              COALESCE(c.custom_monthly, c.price, 300)::float AS price,
+              COALESCE(NULLIF(c.currency,''), 'AED') AS currency,
+              c.custom_months
+         FROM companies c
         WHERE c.id = $1`,
       [companyId]
     );
     return q.rows[0] || null;
-  }
-
-  /* What the promo takes off one month (same rule as the frontend's
-     invoiceCore.promoMonthlyOff): % of the price, or AED per branch. */
-  function monthlyOff(c) {
-    const price = Number(c.price) || 0;
-    const amount = Number(c.promo_amount) || 0;
-    if (!(price > 0) || !(amount > 0)) return 0;
-    const off = c.promo_kind === "aed" ? amount * Math.max(1, Number(c.branches) || 1) : (price * amount) / 100;
-    return Math.min(price, round2(off));
-  }
-
-  /* The rate-lock offer as it stands today. `invoices` = the company's. */
-  function rateLockOf(c, invoices, today = todayIso()) {
-    const none = (reason) => ({ eligible: false, reason });
-    if (!c || c.is_trial) return none("not_applicable");
-    if (!c.promo_code || !c.promo_until || !(Number(c.promo_amount) > 0)) return none("no_promo");
-    if (c.promo_until < today) return none("promo_ended");
-    const daysLeft = daysBetween(today, c.promo_until);
-    const existing = (invoices || []).find((i) => i.kind === "promo_lock" && i.status !== "void"
-      && i.period_end && i.period_end > c.promo_until);
-    if (existing) return { eligible: false, reason: "issued", invoiceId: existing.id, invoiceNumber: existing.invoice_number, status: existing.display_status || existing.status, daysLeft, promoUntil: c.promo_until };
-    if (daysLeft > RATE_LOCK_WINDOW_DAYS) return { ...none("too_early"), opensOn: addDaysIso(c.promo_until, -RATE_LOCK_WINDOW_DAYS), promoUntil: c.promo_until };
-    const off = monthlyOff(c);
-    if (!(off > 0)) return none("no_discount");
-    const price = Number(c.price) || 0;
-    // The locked year follows what is already paid for.
-    const periodStart = c.end_date && c.end_date >= today ? addDaysIso(c.end_date, 1) : today;
-    const periodEnd = addDaysIso(addMonthsIso(periodStart, 12), -1);
-    return {
-      eligible: true, daysLeft, promoUntil: c.promo_until, code: c.promo_code, currency: c.currency,
-      monthly: price, monthlyOff: off, monthlyNet: round2(price - off), months: 12,
-      subtotal: round2((price - off) * 12), savings: round2(off * 12), periodStart, periodEnd,
-    };
   }
 
   /* What the customer may see of an invoice: the printed document, not the
@@ -166,7 +117,6 @@ module.exports = function registerMyBillingRoutes(app, deps = {}) {
       res.set("Cache-Control", "no-store");
       res.json({
         ok: true, company, invoices: invoices.map(publicInvoice), proofs, bank,
-        rateLock: rateLockOf(company, invoices),
       });
     } catch (e) {
       fail(res, e, "GET /api/my-billing");
@@ -232,40 +182,6 @@ module.exports = function registerMyBillingRoutes(app, deps = {}) {
       res.json({ ok: true, image_url: q.rows[0].image_url });
     } catch (e) {
       fail(res, e, "DELETE /api/my-billing/proofs");
-    }
-  });
-
-  app.post("/api/my-billing/rate-lock", ...customer, async (req, res) => {
-    try {
-      const company = await loadCompany(pool, req.companyId);
-      if (!company) return res.status(404).json({ ok: false, error: "company_not_found" });
-      const invoices = await companyInvoices(pool, req.companyId);
-      const offer = rateLockOf(company, invoices);
-      if (offer.reason === "issued") {
-        const inv = invoices.find((i) => i.id === offer.invoiceId);
-        return res.json({ ok: true, invoice: publicInvoice(inv), already: true });
-      }
-      if (!offer.eligible) return res.status(409).json({ ok: false, error: `rate_lock_${offer.reason}` });
-
-      const until = new Date(`${offer.periodEnd}T00:00:00Z`).toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric", timeZone: "UTC" });
-      const what = company.promo_kind === "aed" ? `AED ${Number(company.promo_amount)} off per branch` : `${Number(company.promo_amount)}% off`;
-      // Issued as the platform: the invoice number is unique across every company.
-      const invoice = await runAsPlatform(() => issueInvoice({
-        companyId: req.companyId,
-        issueDate: todayIso(),
-        periodStart: offer.periodStart,
-        periodEnd: offer.periodEnd,
-        lines: [
-          { description: `Subscription — ${company.plan_name || "custom"} plan, 12 months (paid annually)`, qty: 12, unit_price: offer.monthly },
-          { description: `Promo code ${company.promo_code} — ${what}, rate locked until ${until}`, qty: 12, unit_price: -offer.monthlyOff },
-        ],
-        notes: `Rate lock: the promo rate continues until ${until} once this invoice is paid.`,
-        createdBy: `customer:${String(req.user?.username || "").slice(0, 80)}`,
-        kind: "promo_lock",
-      }));
-      res.status(201).json({ ok: true, invoice: publicInvoice(invoice) });
-    } catch (e) {
-      fail(res, e, "POST /api/my-billing/rate-lock");
     }
   });
 
@@ -363,4 +279,3 @@ module.exports = function registerMyBillingRoutes(app, deps = {}) {
   });
 };
 
-module.exports.RATE_LOCK_WINDOW_DAYS = RATE_LOCK_WINDOW_DAYS;

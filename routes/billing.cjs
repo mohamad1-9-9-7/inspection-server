@@ -194,10 +194,7 @@ function companyInput(body) {
     // branches: the billable branch count (per-branch plans). Absent → keep.
     hasBranches: Object.prototype.hasOwnProperty.call(b, "branches"),
     branches: Number(b.branches),
-    // promo_code: absent → keep; "" → remove; a code → attach (see applyPromo).
-    hasPromo: Object.prototype.hasOwnProperty.call(b, "promo_code"),
-    promo_code: String(b.promo_code || "").trim().toUpperCase().replace(/\s+/g, ""),
-    promo_until: isoDate(b.promo_until),
+    // Promo codes were retired (Dec 2026): a promo_code in the body is ignored.
   };
   let error = null;
   if (!out.name) error = "name_required";
@@ -208,41 +205,7 @@ function companyInput(body) {
   else if (out.logo_url && !/^https?:\/\//i.test(out.logo_url)) error = "logo_must_be_hosted_url";
   else if (out.module && !/^[a-z0-9][a-z0-9_-]{0,39}$/.test(out.module)) error = "module_invalid";
   else if (out.hasBranches && !(Number.isInteger(out.branches) && out.branches >= 1 && out.branches <= 999)) error = "branches_invalid";
-  else if (out.promo_code && !/^[A-Z0-9][A-Z0-9_-]{2,29}$/.test(out.promo_code)) error = "promo_not_found";
   return { input: out, error };
-}
-
-/* Attach / keep / remove the company's promo code. The discount is copied
-   from the code NOW and frozen on the company, for the first year only:
-   promo_until = start date (else today) + 1 year − 1 day, unless the owner
-   set another last day. The same code re-sent keeps what was frozen (only
-   its last day can move). Any existing code may be attached — an expiry or
-   use limit governs the public /demo page, not the owner's own books.
-   Returns an error code, or null. */
-async function applyPromo(db, companyId, c) {
-  if (!c.hasPromo) return null;
-  if (!c.promo_code) {
-    await db.query(
-      `UPDATE companies SET promo_code='', promo_kind='', promo_amount=NULL, promo_until=NULL WHERE id=$1`,
-      [companyId]
-    );
-    return null;
-  }
-  const cur = (await db.query(`SELECT promo_code FROM companies WHERE id=$1`, [companyId])).rows[0];
-  if (cur && cur.promo_code === c.promo_code) {
-    if (c.promo_until) await db.query(`UPDATE companies SET promo_until=$2 WHERE id=$1`, [companyId, c.promo_until]);
-    return null;
-  }
-  const p = (await db.query(`SELECT kind, amount FROM promo_codes WHERE code=$1`, [c.promo_code])).rows[0];
-  if (!p) return "promo_not_found";
-  await db.query(
-    `UPDATE companies
-        SET promo_code=$2, promo_kind=$3, promo_amount=$4,
-            promo_until=COALESCE($5::date, (COALESCE(start_date, CURRENT_DATE) + INTERVAL '1 year' - INTERVAL '1 day')::date)
-      WHERE id=$1`,
-    [companyId, c.promo_code, p.kind, p.amount, c.promo_until]
-  );
-  return null;
 }
 
 const COMPANY_OUT = `SELECT c.*, to_char(c.start_date, 'YYYY-MM-DD') AS start_date,
@@ -266,8 +229,6 @@ app.post("/api/companies", strict, superOnly, async (req, res) => {
        c.start_date, c.end_date, c.notes, c.industry || "meat", c.price, c.currency, c.logo_url,
        c.module || defaultModuleFor(c.industry || "meat"), c.hasBranches ? c.branches : 1]
     );
-    const promoErr = await applyPromo(db, q.rows[0].id, c);
-    if (promoErr) { await db.query("ROLLBACK"); return res.status(400).json({ ok: false, error: promoErr }); }
     q = await db.query(COMPANY_OUT, [q.rows[0].id]);
     await db.query("COMMIT");
     } catch (e) {
@@ -311,8 +272,6 @@ app.put("/api/companies/:id", strict, superOnly, async (req, res) => {
        c.hasModule, c.module, c.hasBranches, c.hasBranches ? c.branches : 1]
     );
     if (!q.rowCount) { await db.query("ROLLBACK"); return res.status(404).json({ ok: false, error: "not_found" }); }
-    const promoErr = await applyPromo(db, q.rows[0].id, c);
-    if (promoErr) { await db.query("ROLLBACK"); return res.status(400).json({ ok: false, error: promoErr }); }
     q = await db.query(COMPANY_OUT, [q.rows[0].id]);
     await db.query("COMMIT");
     } catch (e) {
@@ -769,16 +728,21 @@ async function issueInvoice({ companyId, issueDate: issueIn, periodStart: startI
   const profile = (await pool.query(`SELECT * FROM billing_profile ORDER BY id ASC LIMIT 1`)).rows[0] || {};
   const seller = sellerSnapshot(profile);
 
-  const price = company.price != null ? Number(company.price) : Number(company.plan_price || 0);
-  const currency = company.currency || company.plan_currency || "AED";
+  /* One package since Dec 2026: an owner-set custom package (multi-branch)
+     bills its own monthly amount; otherwise a custom price; otherwise the
+     single-branch rate (300 AED, 12-month commitment). The old per-branch
+     plans are no longer offered. */
+  const custom = Number(company.custom_monthly) > 0 ? Number(company.custom_monthly) : null;
+  const price = custom ?? (company.price != null ? Number(company.price) : 300);
+  const currency = company.currency || "AED";
   let lines;
   if (rawLines === undefined || rawLines === null) {
     // The period is printed in the header; the line just names what is billed.
-    // A per-branch plan (no custom price) bills one line per branch.
-    const qty = company.price == null && company.plan_per_branch ? Math.max(1, Number(company.branches) || 1) : 1;
     lines = [{
-      description: `Subscription — ${company.plan_name || "custom"} plan${qty > 1 ? " (per branch)" : ""}`,
-      qty, unit_price: round2(price / qty), total: round2(price),
+      description: custom
+        ? `INSPECT PRO subscription — custom package${company.custom_months ? `, ${company.custom_months}-month commitment` : ""}`
+        : "INSPECT PRO subscription — single branch",
+      qty: 1, unit_price: round2(price), total: round2(price),
     }];
   } else {
     lines = cleanLines(rawLines);

@@ -33,7 +33,6 @@
 const { sendPlatformMail } = require("./mailer.cjs");
 const { eraseCompany } = require("../utils/deleteCompany.cjs");
 const { normalizeMobile } = require("../utils/phone.cjs");
-const { findUsablePromo } = require("./promoCodes.cjs");
 
 const TRIAL_DAYS = 30;
 const TRIAL_GRACE_DAYS = 3;
@@ -106,9 +105,7 @@ module.exports = function registerTrialRoutes(app, deps = {}) {
         return res.status(409).json({ ok: false, error: "trial_used" });
       }
 
-      // Only a code that is usable right now is kept on the lead.
-      const promo = b.promoCode ? await findUsablePromo(pool, b.promoCode).catch(() => null) : null;
-      d.promoCode = promo ? promo.code : "";
+      d.promoCode = ""; // promo codes retired (Dec 2026)
 
       if (dailyCap) {
         const today = await pool.query(

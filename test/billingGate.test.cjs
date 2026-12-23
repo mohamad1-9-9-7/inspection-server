@@ -7,7 +7,7 @@ const assert = require("node:assert/strict");
 const URL_ = process.env.TEST_DATABASE_URL || "";
 const LOCAL = /@(localhost|127\.0\.0\.1)(:\d+)?\//.test(URL_);
 process.env.AUTH_SECRET = "test-secret-for-gate";
-process.env.DATABASE_URL = process.env.DATABASE_URL || URL_;
+process.env.DATABASE_URL = URL_; // never the real one
 
 test("billing gate", { skip: !LOCAL && "TEST_DATABASE_URL (localhost) not set" }, async (t) => {
   const { Pool } = require("pg");

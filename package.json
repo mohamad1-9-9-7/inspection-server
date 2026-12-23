@@ -5,7 +5,7 @@
   "main": "index.cjs",
   "scripts": {
     "start": "node index.cjs",
-    "test": "node --test test/"
+    "test": "node --test --test-concurrency=1 test/mamo.test.cjs test/billingGate.test.cjs"
   },
   "engines": {
     "node": "18.x"

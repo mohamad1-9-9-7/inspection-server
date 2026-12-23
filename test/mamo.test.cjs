@@ -13,7 +13,7 @@ process.env.MAMO_API_KEY = "sk-test-key";
 process.env.MAMO_BASE_URL = "https://sandbox.dev.business.mamopay.com/manage_api/v1";
 process.env.MAMO_WEBHOOK_SECRET = "a".repeat(64);
 process.env.MAMO_WEBHOOK_AUTH = "Bearer hook-token-123";
-process.env.DATABASE_URL = process.env.DATABASE_URL || URL_;
+process.env.DATABASE_URL = URL_; // never the real one
 
 const { verifySignature, mamoDay } = require("../utils/mamoClient.cjs");
 const mb = require("../utils/mamoBilling.cjs");
