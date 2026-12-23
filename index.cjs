@@ -33,7 +33,11 @@ const registerPromoCodeRoutes = require("./routes/promoCodes.cjs");
 const registerMyBillingRoutes = require("./routes/myBilling.cjs");
 const registerAlertRoutes = require("./routes/alerts.cjs");
 const registerInspectorLinkRoutes = require("./routes/inspectorLinks.cjs");
-const { startAlertScheduler } = require("./utils/alertEngine.cjs");
+const { startAlertScheduler, raiseAlert } = require("./utils/alertEngine.cjs");
+const ensureMamoSchema = require("./db/mamoSchema.cjs");
+const { registerMamoWebhook, registerMamoBillingRoutes } = require("./routes/mamoBilling.cjs");
+const { billingGate, clearAccessCache } = require("./utils/billingGate.cjs");
+const { startMamoScheduler } = require("./utils/mamoBilling.cjs");
 
 const app = express();
 const PORT = process.env.PORT || 5000;
@@ -158,11 +162,21 @@ app.use((req, res, next) => {
   next();
 });
 
+/* Card subscriptions (Mamo): the webhook needs the RAW body to check its
+   signature, so it is registered before the JSON parser. issueInvoice is
+   filled in once routes/billing.cjs is registered below. */
+const billingCtx = { pool, issueInvoice: null, clearAccessCache, raiseAlert };
+registerMamoWebhook(app, { pool, billingCtx });
+
 app.use(express.json({ limit: "20mb" }));
 
 /* Company accounts' requests run confined to their company inside the
    database (TENANT_RLS=on) — see db/tenantRls.cjs. Before every route. */
 app.use(tenantMiddleware);
+
+/* Unpaid past the grace days → read-only (writes refused, reads kept) —
+   see utils/billingGate.cjs. */
+app.use(billingGate(pool));
 
 /* No file may be stored inside a report payload — see utils/noBase64.cjs for
    the measurements behind this. Mounted here rather than on each route so it
@@ -215,6 +229,8 @@ registerMediaRoutes(app, deps);
 registerAdminRoutes(app, deps);
 // The billing file hands back its invoice helpers for the in-app billing routes.
 const billing = registerBillingRoutes(app, deps);
+billingCtx.issueInvoice = billing.issueInvoice;
+registerMamoBillingRoutes(app, { ...deps, billingCtx });
 registerQuotationRoutes(app, deps);
 registerEmailHistoryRoutes(app, deps);
 registerMailerRoutes(app, deps);
@@ -295,6 +311,7 @@ ensureSchema({ pool, genSalt: password.genSalt, hashPw: password.hashPw })
   .catch((err) => {
     console.error("DB init had a problem (continuing to start anyway):", err);
   })
+  .then(() => ensureMamoSchema(pool))
   .then(() => loadDisabledCompanies(pool))
   .then(() => ensureTenantRls(pool))
   .then((ready) => {
@@ -311,5 +328,6 @@ ensureSchema({ pool, genSalt: password.genSalt, hashPw: password.hashPw })
       console.log("STARTED AT:", new Date().toISOString());
       // scheduled alert checks (utils/alertEngine.cjs) — ALERTS=off disables
       startAlertScheduler(pool);
+      startMamoScheduler(billingCtx);
     });
   });

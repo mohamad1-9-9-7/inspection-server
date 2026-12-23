@@ -475,13 +475,15 @@ app.post("/api/companies/:id/delete", strict, superOnly, async (req, res) => {
    PUT /api/companies/:id. The old `subscription` table is retired.
 ============================================================ */
 
-/* A stored "active"/"trial" whose end date has passed is, in effect,
-   expired — the same rule the login lock applies. */
+/* A stored "active"/"trial" whose end date has passed (plus its grace days —
+   7 once it pays by card) is, in effect, expired: READ-ONLY, see
+   utils/billingGate.cjs. A billing-exempt company (AL MAWASHI) never expires. */
 const EFFECTIVE_STATUS_SQL = `
   CASE
     WHEN c.disabled_at IS NOT NULL THEN 'suspended'
+    WHEN c.billing_exempt THEN CASE WHEN c.status = 'suspended' THEN 'suspended' ELSE 'active' END
     WHEN c.status IN ('expired','suspended') THEN c.status
-    WHEN c.end_date IS NOT NULL AND c.end_date < CURRENT_DATE THEN 'expired'
+    WHEN c.end_date IS NOT NULL AND c.end_date < (now() AT TIME ZONE 'Asia/Dubai')::date - COALESCE(c.grace_days, 0) THEN 'expired'
     ELSE c.status
   END`;
 

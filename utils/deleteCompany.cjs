@@ -17,6 +17,7 @@
    finished delete. The primary company (id 1) can never be erased.
 ============================================================ */
 const { markCompanyDisabled } = require("./companyGate.cjs");
+const { cancelCompanySubscriptions } = require("./mamoBilling.cjs");
 
 const DELETE_COUNTS_SQL = `
   SELECT
@@ -33,6 +34,10 @@ async function eraseCompany(pool, id) {
   const company = (await pool.query(`SELECT id, name, industry, logo_url FROM companies WHERE id = $1`, [id])).rows[0];
   if (!company) return null;
 
+  // Nothing of it may keep charging a card once it is gone: cancel at Mamo
+  // FIRST — if that fails, nothing is deleted (utils/mamoBilling.cjs).
+  await cancelCompanySubscriptions(pool, id, "company erased");
+
   const client = await pool.connect();
   let counts;
   try {
@@ -43,6 +48,10 @@ async function eraseCompany(pool, id) {
     await client.query(`DELETE FROM inspector_links WHERE company_id = $1`, [id]);
     // Payment receipts reference both the company (RESTRICT) and its invoices.
     await client.query(`DELETE FROM payment_proofs  WHERE company_id = $1`, [id]);
+    // Card subscriptions (payments cascade with them; they point at invoices).
+    await client.query(`DELETE FROM mamo_payments      WHERE company_id = $1`, [id]);
+    await client.query(`DELETE FROM mamo_subscriptions WHERE company_id = $1`, [id]);
+    await client.query(`DELETE FROM mamo_webhook_log   WHERE company_id = $1`, [id]);
     await client.query(`DELETE FROM invoices        WHERE company_id = $1`, [id]);
     await client.query(`DELETE FROM subscription    WHERE company_id = $1`, [id]);
     await client.query(`DELETE FROM product_catalog WHERE company_id = $1`, [id]);

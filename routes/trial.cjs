@@ -231,8 +231,12 @@ module.exports = function registerTrialRoutes(app, deps = {}) {
     try {
       const due = await pool.query(
         `SELECT id, name FROM companies
-          WHERE is_trial AND id > 1 AND end_date IS NOT NULL
-            AND end_date < CURRENT_DATE - $1::int`,
+          WHERE is_trial AND id > 1 AND end_date IS NOT NULL AND NOT billing_exempt
+            AND end_date < CURRENT_DATE - $1::int
+            -- A trial that opened a card checkout or ever paid is a customer: never erased here.
+            AND NOT EXISTS (SELECT 1 FROM mamo_subscriptions s
+                             WHERE s.company_id = companies.id
+                               AND (s.status IN ('pending','scheduled','active','past_due','completed') OR s.payments_count > 0))`,
         [TRIAL_GRACE_DAYS]
       );
       for (const row of due.rows) {

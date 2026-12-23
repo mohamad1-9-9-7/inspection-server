@@ -1,6 +1,7 @@
 const { forgetGrants } = require("../utils/reportGrants.cjs");
 const zlib = require("zlib");
 const { dumpDatabase } = require("../utils/dbDump.cjs");
+const { READ_ONLY_SQL } = require("../utils/billingGate.cjs");
 
 module.exports = function registerAdminRoutes(app, deps = {}) {
   const { pool, clampInt, normText, rlCheck, rlReset, genSalt, hashPw, verifyPw, signToken,
@@ -247,6 +248,7 @@ app.post("/api/auth/login", async (req, res) => {
     if (user.company_id) {
       const cq = await pool.query(
         `SELECT c.id, c.name, c.status, c.start_date, c.end_date, c.industry, c.module, c.disabled_at, c.is_trial,
+                c.billing_exempt, ${READ_ONLY_SQL} AS read_only,
                 p.name AS plan_name
            FROM companies c
            LEFT JOIN plans p ON p.id = c.plan_id
@@ -267,14 +269,12 @@ app.post("/api/auth/login", async (req, res) => {
       }
     }
 
-    /* Block login if the user's company subscription has lapsed (super-admins bypass).
-       Company "expired"/"suspended", or end_date in the past, denies access. */
+    /* A SUSPENDED company cannot log in (super-admins bypass). One whose paid
+       period has lapsed (past its grace days) logs in READ-ONLY instead — its
+       data stays readable, writes are refused by utils/billingGate.cjs, and
+       the app shows the way to pay (company.readOnly below). */
     if (!user.is_super_admin && company) {
-      const lapsed =
-        company.status === "expired" ||
-        company.status === "suspended" ||
-        (company.end_date && new Date(company.end_date) < new Date(new Date().toDateString()));
-      if (lapsed) {
+      if (company.status === "suspended" && !company.billing_exempt) {
         await logFailed("company_subscription_lapsed");
         return res.status(403).json({
           ok: false,
@@ -334,6 +334,8 @@ app.post("/api/auth/login", async (req, res) => {
           module:    company.module || "",        // code module: src/companies/<module>/
           planName:  company.plan_name || null,
           isTrial:   !!company.is_trial,              // self-service trial (routes/trial.cjs)
+          readOnly:  !!company.read_only,             // unpaid past grace: view only (utils/billingGate.cjs)
+          billingExempt: !!company.billing_exempt,
         } : null,
       },
     });

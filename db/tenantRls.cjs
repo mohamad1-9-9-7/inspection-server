@@ -49,6 +49,9 @@ const TENANT_TABLES = [
   ["payment_proofs", "company_id"],
   ["alerts", "company_id"],
   ["inspector_links", "company_id"],
+  ["mamo_subscriptions", "company_id"],
+  ["mamo_payments", "company_id"],
+  ["mamo_webhook_log", "company_id"],
 ];
 
 async function ensureTenantRls(pool) {
