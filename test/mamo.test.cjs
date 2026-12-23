@@ -313,6 +313,22 @@ test("database flow", { skip: !LOCAL && "TEST_DATABASE_URL (localhost) not set" 
     assert.ok(alerts.some((a) => a.dedupeKey === `billing:renew:${subRow.id}`));
   });
 
+  await t.test("commitment just ended (grace days): a fresh checkout starts today, not a scheduled renewal", async () => {
+    const [{ id: c4 }] = await sql(`INSERT INTO companies (name, status, branches) VALUES ('Lapsed Co', 'active', 1) RETURNING id`);
+    await pool.query(
+      `INSERT INTO mamo_subscriptions (company_id, term, months, monthly_amount, status, payments_count, commitment_start, commitment_end, current_period_end)
+       VALUES ($1,'6',6,350,'completed',6,$2,$3,$3)`, [c4, mb.addMonths(today, -6), mb.addDays(today, -2)]
+    );
+    const st = await run("GET /api/billing/status", { user: { companyId: c4 } });
+    assert.equal(st.payload.renew.open, true);
+    assert.equal(st.payload.renew.lapsed, true);
+    const r = await run("POST /api/billing/checkout", { user: { companyId: c4, isAdmin: true }, body: { term: "12" } });
+    assert.equal(r.statusCode, 200, JSON.stringify(r.payload));
+    assert.equal(calls.filter((c) => c.path === "/subscriptions").pop().body.monthly_start_date, undefined);
+    const [n] = await sql(`SELECT renews_id, commitment_start FROM mamo_subscriptions WHERE company_id=$1 AND status='pending'`, [c4]);
+    assert.equal(n.renews_id, null);
+  });
+
   await t.test("multi-branch company: contact us, then the owner's custom package", async () => {
     const [{ id: big }] = await sql(`INSERT INTO companies (name, status, branches) VALUES ('Big Chain', 'active', 4) RETURNING id`);
     const u = { companyId: big, isAdmin: true };

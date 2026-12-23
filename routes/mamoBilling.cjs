@@ -152,9 +152,12 @@ function registerMamoBillingRoutes(app, deps) {
     let renew = { open: false };
     if (running && running.commitment_end && !(renewal && renewal.status !== "pending")) {
       const daysLeft = mb.daysBetween(today, running.commitment_end);
+      // lapsed: the commitment already ended (inside the grace days) — a new
+      // checkout starts a fresh commitment today instead of a scheduled renewal.
+      const lapsed = running.status === "completed" && daysLeft < 1;
       renew = {
-        notice: daysLeft <= mb.RENEWAL_NOTICE_DAYS, open: daysLeft >= 1 && daysLeft <= mb.RENEWAL_OPEN_DAYS,
-        daysLeft, opensOn: mb.addDays(running.commitment_end, -mb.RENEWAL_OPEN_DAYS), commitmentEnd: running.commitment_end,
+        notice: daysLeft <= mb.RENEWAL_NOTICE_DAYS, open: lapsed || (daysLeft >= 1 && daysLeft <= mb.RENEWAL_OPEN_DAYS),
+        lapsed, daysLeft, opensOn: mb.addDays(running.commitment_end, -mb.RENEWAL_OPEN_DAYS), commitmentEnd: running.commitment_end,
       };
     }
     const pastDueDays = running?.status === "past_due" && running.past_due_since
@@ -213,8 +216,10 @@ function registerMamoBillingRoutes(app, deps) {
         if (sum.running.status === "past_due") throw refusal(409, "past_due");
         if (sum.renewal && sum.renewal.status !== "pending") throw refusal(409, "renewal_already_scheduled");
         if (!sum.renew.open) throw refusal(409, sum.renew.daysLeft > mb.RENEWAL_OPEN_DAYS ? "renewal_not_open_yet" : "already_subscribed");
-        renewsId = sum.running.id;
-        startDay = mb.addDays(sum.running.commitment_end, 1);
+        if (!sum.renew.lapsed) {
+          renewsId = sum.running.id;
+          startDay = mb.addDays(sum.running.commitment_end, 1);
+        }
       }
       // The same checkout asked again (double tap, back button): hand back the open link.
       const reuse = subs.find((s) => s.status === "pending" && s.payment_url && s.term === pkg.term

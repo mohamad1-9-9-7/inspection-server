@@ -2,6 +2,7 @@ module.exports = function registerBillingRoutes(app, deps = {}) {
   const { pool, requireAuthStrict, requireSuperAdmin, verifyToken, tokenFromReq } = deps;
 
   const { markCompanyDisabled } = require("../utils/companyGate.cjs");
+  const { READ_ONLY_SQL } = require("../utils/billingGate.cjs");
   const { markInvoicePaid, markInvoiceUnpaid, inTransaction } = require("../utils/billingPayments.cjs");
   const noGate = (_req, _res, next) => next();
   const strict = typeof requireAuthStrict === "function" ? requireAuthStrict : noGate;
@@ -462,6 +463,8 @@ app.get("/api/subscription", async (req, res) => {
               COALESCE(c.price, ${PLAN_PRICE_SQL}) AS price,
               c.branches      AS branches,
               c.is_trial      AS is_trial,
+              c.billing_exempt AS billing_exempt,
+              ${READ_ONLY_SQL} AS read_only,
               COALESCE(NULLIF(c.currency,''), p.currency, 'AED') AS currency,
               c.price         AS custom_price,
               p.setup_fee,
