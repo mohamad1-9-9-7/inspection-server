@@ -758,6 +758,12 @@ app.put("/api/reports", auth, async (req, res) => {
   }
 });
 
+/* Food tasting answer page reached from the sheet's QR (signed link, no
+   account) — routes/tastingPublic.cjs. Its paths sit outside /api/reports. */
+require("./tastingPublic.cjs")(app, {
+  pool, makeLimiter, requireAuthStrict, stampRef, stampEntry, KEEP_REF, auditWrite, auditCreate,
+});
+
 /* Industry-owned routes (meat: PUT /api/reports/returns, PUT /api/reports/qcs,
    GET /api/reports/butcher-stats) — mounted HERE, before the generic
    PUT /api/reports/:type below, which would otherwise swallow them. */
