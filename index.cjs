@@ -2,9 +2,11 @@ require("dotenv").config();
 
 const express = require("express");
 const cors = require("cors");
+const compression = require("compression");
 
 const { pool, rollbackQuietly, sendDbError, isDbConnectivityError, setTenantRlsReady } = require("./db/pool.cjs");
 const ensureSchema = require("./db/schema.cjs");
+const { withBootLock } = require("./utils/bootLock.cjs");
 const { ensureTenantRls } = require("./db/tenantRls.cjs");
 const { tenantMiddleware, tenantRlsEnabled } = require("./utils/tenantContext.cjs");
 const { loadDisabledCompanies } = require("./utils/companyGate.cjs");
@@ -161,6 +163,11 @@ app.use((req, res, next) => {
   next();
 });
 
+/* gzip/deflate for JSON responses. Report lists are large JSON payloads;
+   the browser side reads them as-is, so this is transparent to the app.
+   Registered before the routes so every response is eligible. */
+app.use(compression());
+
 /* Card subscriptions (Mamo): the webhook needs the RAW body to check its
    signature, so it is registered before the JSON parser. issueInvoice is
    filled in once routes/billing.cjs is registered below. */
@@ -306,7 +313,10 @@ function shutdown(signal) {
 process.on("SIGTERM", () => shutdown("SIGTERM"));
 process.on("SIGINT", () => shutdown("SIGINT"));
 
-ensureSchema({ pool, genSalt: password.genSalt, hashPw: password.hashPw })
+/* One instance at a time runs the schema pass (utils/bootLock.cjs). */
+withBootLock(pool, "schema", () =>
+  ensureSchema({ pool, genSalt: password.genSalt, hashPw: password.hashPw })
+)
   .catch((err) => {
     console.error("DB init had a problem (continuing to start anyway):", err);
   })
