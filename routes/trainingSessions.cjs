@@ -46,6 +46,16 @@ function makeParticipantKeyFromBody(body) {
   return "";
 }
 
+/* Phone numbers typed by trainees: digits, +, spaces, dashes and brackets only.
+   Fewer than 7 digits is not a phone number, so it is treated as none. */
+function normPhone(v) {
+  const s = String(v ?? "").replace(/[^0-9+\-() ]/g, "").replace(/\s+/g, " ").trim().slice(0, 25);
+  return s.replace(/\D/g, "").length >= 7 ? s : "";
+}
+
+/* The Employees register: one row, type company_employees, reportDate "config". */
+const REGISTER_TYPE = "company_employees";
+
 function submissionKey(token, participantKey) {
   const pk = normText(participantKey);
   if (pk) return `p:${pk}`;
@@ -126,6 +136,35 @@ app.get("/api/training-session/by-token/:token", publicLimiter, async (req, res)
   }
 });
 
+/* Whether the employee number (typed exactly) is in the register and already has a
+   phone. Returns only yes/no, never the number: the page is public. */
+app.get("/api/training-session/by-token/:token/phone-status", publicLimiter, async (req, res) => {
+  try {
+    const token = normText(req.params.token);
+    const employeeId = normText(req.query?.employeeId);
+    if (!token) return res.status(400).json({ ok: false, error: "token required" });
+
+    const s = await pool.query(
+      `SELECT id FROM reports WHERE type = ANY($2::text[]) AND (payload->>'quizToken') = $1 LIMIT 1`,
+      [token, TRAINING_SESSION_TYPES]
+    );
+    if (!s.rowCount) return res.status(404).json({ ok: false, error: "SESSION_NOT_FOUND" });
+    if (!employeeId) return res.json({ ok: true, inRegister: false, hasPhone: false });
+
+    const r = await pool.query(
+      `SELECT payload FROM reports WHERE type = $1 AND payload->>'reportDate' = 'config'
+       ORDER BY updated_at DESC LIMIT 1`,
+      [REGISTER_TYPE]
+    );
+    const list = safeArr(r.rows[0]?.payload?.employees);
+    const emp = list.find((e) => normText(e?.empNo) === employeeId) || null;
+    return res.json({ ok: true, inRegister: !!emp, hasPhone: !!normText(emp?.phone) });
+  } catch (e) {
+    console.error("GET /api/training-session/by-token/:token/phone-status ERROR =", e);
+    return res.status(500).json({ ok: false, error: "server_error" });
+  }
+});
+
 app.post("/api/training-session/by-token/:token/submit", publicLimiter, async (req, res) => {
   let client;
   try {
@@ -140,6 +179,7 @@ app.post("/api/training-session/by-token/:token/submit", publicLimiter, async (r
     const pName = normText(participant?.name);
     const pDesignation = normText(participant?.designation);
     const pEmployeeId = normText(participant?.employeeId);
+    const pPhone = normPhone(participant?.phone);
 
     const pKey = makeParticipantKeyFromBody(req.body);
     if (!pKey) return res.status(400).json({ ok: false, error: "participantKey required (or participant.employeeId/name)" });
@@ -204,6 +244,23 @@ app.post("/api/training-session/by-token/:token/submit", publicLimiter, async (r
       }
     }
 
+    /* Register check: an employee who is in the register but has no phone yet
+       must give one now, and it is saved there once. A number already on file
+       is never overwritten from here. */
+    const regQ = await client.query(
+      `SELECT id, payload FROM reports WHERE type = $1 AND payload->>'reportDate' = 'config'
+       ORDER BY updated_at DESC LIMIT 1 FOR UPDATE`,
+      [REGISTER_TYPE]
+    );
+    const regRow = regQ.rows[0] || null;
+    const regList = safeArr(regRow?.payload?.employees);
+    const regEmp = pEmployeeId ? regList.find((e) => normText(e?.empNo) === pEmployeeId) || null : null;
+    const regNeedsPhone = !!regEmp && !normText(regEmp?.phone);
+    if (regNeedsPhone && !pPhone) {
+      await client.query("ROLLBACK");
+      return res.status(400).json({ ok: false, error: "PHONE_REQUIRED" });
+    }
+
     let correctCount = 0;
     for (let i = 0; i < quiz.questions.length; i++) {
       const c = Number(quiz.questions[i]?.correct);
@@ -236,7 +293,7 @@ app.post("/api/training-session/by-token/:token/submit", publicLimiter, async (r
     const submission = {
       token,
       participantKey: pKey,
-      participant: { name: pName, designation: pDesignation, employeeId: pEmployeeId },
+      participant: { name: pName, designation: pDesignation, employeeId: pEmployeeId, phone: pPhone },
       submittedAt,
       passMark,
       score,
@@ -265,6 +322,7 @@ app.post("/api/training-session/by-token/:token/submit", publicLimiter, async (r
         name: pName || pp?.name || "",
         designation: pDesignation || pp?.designation || "",
         employeeId: pEmployeeId || pp?.employeeId || "",
+        phone: pPhone || pp?.phone || "",
         score: String(score),
         result: String(result).toUpperCase(),
         lastQuizAt: todayISO(),
@@ -280,6 +338,7 @@ app.post("/api/training-session/by-token/:token/submit", publicLimiter, async (r
           name: pName,
           designation: pDesignation,
           employeeId: pEmployeeId,
+          phone: pPhone,
           score: String(score),
           result: String(result).toUpperCase(),
           lastQuizAt: todayISO(),
@@ -298,6 +357,18 @@ app.post("/api/training-session/by-token/:token/submit", publicLimiter, async (r
       JSON.stringify(newPayload),
       reportId,
     ]);
+
+    if (regNeedsPhone && pPhone && regRow) {
+      const nextEmployees = regList.map((e) => (normText(e?.empNo) === pEmployeeId ? { ...e, phone: pPhone } : e));
+      const history = [
+        { at: submittedAt, by: "training-link", empNo: pEmployeeId, name: regEmp?.name || pName, kind: "edit", field: "phone", from: "", to: pPhone },
+        ...safeArr(regRow.payload?.history),
+      ].slice(0, 500);
+      await client.query(
+        `UPDATE reports SET payload=$1::jsonb, updated_at=now() WHERE id=$2`,
+        [JSON.stringify({ ...regRow.payload, employees: nextEmployees, history }), regRow.id]
+      );
+    }
 
     await client.query("COMMIT");
 
